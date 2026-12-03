@@ -898,7 +898,7 @@ function conversationContext(limit){
 }
 
 /* ---------- PDF generation ---------- */
-function makePdf(title, bodyText){
+function makePdf(title, bodyText, genDate){
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF();
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -922,6 +922,14 @@ function makePdf(title, bodyText){
   ensureSpace(titleLines.length * 7 + 10);
   doc.text(titleLines, marginX, y);
   y += titleLines.length * 7 + 10;
+
+  const genD = genDate ? new Date(genDate) : new Date();
+  const genTxt = 'Gerado em ' + genD.toLocaleDateString('pt-BR') + ' às ' + genD.toLocaleTimeString('pt-BR', {hour:'2-digit', minute:'2-digit'});
+  doc.setFont('helvetica','normal'); doc.setFontSize(9); doc.setTextColor(110);
+  ensureSpace(8);
+  doc.text(genTxt, marginX, y);
+  doc.setTextColor(0);
+  y += 9;
 
   const rawLines = (bodyText || '(sem conteúdo)').split('\n');
 
@@ -1320,15 +1328,16 @@ btnFinalizar.addEventListener('click', async () => {
 
     const name = meetingName.value.trim() || (isTraducao ? 'Tradução sem nome' : 'Aula sem nome');
     const date = meetingDate.value || new Date().toISOString().slice(0,10);
-    const summaryBlob = makePdf(name + ' — Resumo', summary);
+    const genAt = new Date().toISOString();
+    const summaryBlob = makePdf(name + ' — Resumo', summary, genAt);
     const detailedNotes = (!isTraducao && topics)
       ? topics + (notesData.length ? "\n\nCompromissos e tarefas:\n" + notesAsText(notesData) : '')
       : notesAsText(notesData);
-    const notesBlob = makePdf(name + ' — Anotações', detailedNotes);
+    const notesBlob = makePdf(name + ' — Anotações', detailedNotes, genAt);
     const summaryUrl = pdfLink(summaryBlob);
     const notesUrl = pdfLink(notesBlob);
 
-    meetingHistory.unshift({ name, date, summary, notes: notesData.slice(), topics: (currentTopic ? [...topicLog, currentTopic] : topicLog).slice() });
+    meetingHistory.unshift({ name, date, generatedAt: genAt, summary, notes: notesData.slice(), topics: (currentTopic ? [...topicLog, currentTopic] : topicLog).slice() });
     localStorage.setItem('ponte_history', JSON.stringify(meetingHistory));
 
     btnFinalizar.textContent = isTraducao ? '✓ Tradução finalizada' : '✓ Aula finalizada';
@@ -1422,7 +1431,7 @@ function renderHistory(){
       div.querySelector('.h-delete-no').addEventListener('click', () => renderHistory());
     });
     div.querySelector('[data-a="resumo"]').addEventListener('click', () => {
-      const url = pdfLink(makePdf(m.name + ' — Resumo', m.summary));
+      const url = pdfLink(makePdf(m.name + ' — Resumo', m.summary, m.generatedAt || m.date));
       window.open(url, '_blank');
     });
     div.querySelector('[data-a="anotacoes"]').addEventListener('click', () => {
@@ -1430,7 +1439,7 @@ function renderHistory(){
       const content = topicsText
         ? topicsText + ((m.notes||[]).length ? "\n\nCompromissos e tarefas:\n" + notesAsText(m.notes) : '')
         : notesAsText(m.notes||[]);
-      const url = pdfLink(makePdf(m.name + ' — Anotações', content));
+      const url = pdfLink(makePdf(m.name + ' — Anotações', content, m.generatedAt || m.date));
       window.open(url, '_blank');
     });
     div.querySelector('[data-a="agenda"]').addEventListener('click', () => {
