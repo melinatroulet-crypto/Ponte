@@ -641,11 +641,18 @@ function topicsAsText(){
   if (!all.length) return '';
   return all.map(t => `## ${t.title}\n` + t.points.map(p => '- ' + p).join('\n')).join('\n\n');
 }
+function looksFrench(s){
+  if (!s) return false;
+  const words = s.toLowerCase().match(/[a-zàâçéèêëîïôûùüÿœ']+/g) || [];
+  const fr = new Set(['le','la','les','des','est','une','un','vous','je','que','qui','et','pour','avec','dans','pas','sur','mais','nous','ils','elle','cette','sont','très','bien','aussi','c\'est','j\'ai','n\'est','qu\'il']);
+  const hits = words.filter(w => fr.has(w)).length;
+  return hits >= 2 && hits / Math.max(words.length,1) > 0.15;
+}
 async function ensurePortuguese(text){
   if (!text || !text.trim()) return text;
   try {
     const prompt = `O texto abaixo deveria estar inteiramente em português, mas pode conter trechos em outro idioma por engano. Reescreva TUDO em português, mantendo exatamente a mesma estrutura (títulos de assunto, pontos em lista) e o mesmo nível de detalhe — apenas traduza qualquer parte que não esteja em português. Não resuma, não corte nada, não adicione comentários.\n\nTexto:\n"""${text}"""\n\nResponda APENAS com o texto revisado, sem nenhum comentário adicional.`;
-    return await callClaude(prompt, {maxTokens: 8000});
+    return await callClaude(prompt, {maxTokens: 8000, model: 'claude-haiku-4-5-20251001'});
   } catch(e){ console.error('Ponte — erro ao normalizar idioma:', e); return text; }
 }
 const notesList = document.getElementById('notesList');
@@ -1016,6 +1023,14 @@ function startMeetingRecognizer(){
   meetingRecognizer = new SpeechRecognitionAPI();
   meetingRecognizer.lang = targetLang; meetingRecognizer.interimResults = false; meetingRecognizer.continuous = true;
   meetingRecognizer.onresult = (e) => {
+    if (meetingMode === 'silent'){
+      for (let i = e.resultIndex; i < e.results.length; i++){
+        if (e.results[i].isFinal) silentBuffer += ' ' + e.results[i][0].transcript;
+      }
+      if (silentBuffer.length > 800) flushSilent();
+      else if (!silentTimer) silentTimer = setTimeout(flushSilent, 20000);
+      return;
+    }
     for (let i = e.resultIndex; i < e.results.length; i++){
       if (e.results[i].isFinal) meetingQueue.push(e.results[i][0].transcript);
     }
@@ -1032,6 +1047,17 @@ function startMeetingRecognizer(){
 }
 function hardStopMeetingRecognizer(){
   if (meetingRecognizer){ meetingRecognizer.onend = null; meetingRecognizer.onerror = null; try{ meetingRecognizer.abort(); }catch(e){} meetingRecognizer = null; }
+}
+
+let silentBuffer = '';
+let silentTimer = null;
+function flushSilent(){
+  if (silentTimer){ clearTimeout(silentTimer); silentTimer = null; }
+  const text = silentBuffer.trim();
+  silentBuffer = '';
+  if (!text) return;
+  meetingQueue.push(text);
+  processQueue();
 }
 
 async function processQueue(){
@@ -1085,7 +1111,7 @@ Responda SOMENTE com um JSON válido, sem nenhum texto antes ou depois, seguindo
           { type: "text", text: staticInstructions, cache_control: { type: "ephemeral" } },
           { type: "text", text: dynamicContext }
         ];
-        const raw = await callClaude(promptBlocks, {model:'claude-sonnet-5', maxTokens:350});
+        const raw = await callClaude(promptBlocks, {model:'claude-haiku-4-5-20251001', maxTokens:350});
         const parsed = parseJson(raw, {relevante:true, mesmo_assunto:true, titulo_assunto: currentTopic?currentTopic.title:'Assunto geral', ponto:text, nota:'', nota_tipo:''});
 
         if (parsed.nota) addNote(parsed.nota, parsed.nota_tipo);
@@ -1113,12 +1139,13 @@ Responda SOMENTE com um JSON válido, sem nenhum texto antes ou depois, seguindo
     }
 
     const context = conversationContext(4);
-    const prompt = `Ponte, intérprete de Melina, em ${LANGS[targetLang]}. Traduza para português com naturalidade, entendendo o contexto — não palavra por palavra.\n\n${context ? "Contexto:\n"+context+"\n\n":""}Trecho: """${text}"""\n\nJSON apenas: {"translation":"...", "note":"compromisso/data/tarefa relevante, se houver, senão vazio", "note_type":"compromisso"|"tarefa"|""}`;
+    const prompt = `Ponte, intérprete de Melina, em ${LANGS[targetLang]}. Traduza para português do Brasil com naturalidade, entendendo o contexto — não palavra por palavra. A tradução deve estar 100% em português, sem nenhuma palavra em francês ou em outro idioma.\n\n${context ? "Contexto:\n"+context+"\n\n":""}Trecho: """${text}"""\n\nJSON apenas: {"translation":"...", "note":"compromisso/data/tarefa relevante, se houver, senão vazio", "note_type":"compromisso"|"tarefa"|""}`;
     captionBox.innerHTML = '<div class="typing-dots"><span></span><span></span><span></span></div>';
     setOrbState('yellow', 'Traduzindo…');
     try {
       const raw = await callClaude(prompt, {model:'claude-haiku-4-5-20251001', maxTokens:200});
       const parsed = parseJson(raw, {translation:raw, note:'', note_type:''});
+      if (looksFrench(parsed.translation)) parsed.translation = await ensurePortuguese(parsed.translation);
       addMsg('in', parsed.translation);
       if (parsed.note) addNote(parsed.note, parsed.note_type);
       captionBox.textContent = parsed.translation;
@@ -1140,7 +1167,7 @@ function stopAllListening(){
   hardStopMeetingRecognizer();
   if (cmdRecognizer){ try{ cmdRecognizer.abort(); }catch(e){} }
   if (window.speechSynthesis) speechSynthesis.cancel();
-  meetingMode = null; meetingQueue = []; listeningForCommand = false; busy = false;
+  meetingMode = null; meetingQueue = []; silentBuffer = ''; if (silentTimer){ clearTimeout(silentTimer); silentTimer = null; } listeningForCommand = false; busy = false;
 }
 
 /* ---------- Perguntar à Ponte — toque para começar, toque para finalizar ---------- */
@@ -1274,12 +1301,15 @@ btnFinalizar.addEventListener('click', async () => {
   const isTraducao = appMode === 'traducao';
   btnFinalizar.disabled = true;
   btnFinalizar.textContent = '✓ Finalizando…';
+  flushSilent();
+  for (let w=0; w<60 && (processingQueue || meetingQueue.length); w++) await new Promise(r=>setTimeout(r,500));
   stopMeetingMode();
   setOrbState('yellow', 'Revisando anotações…');
   try {
-    const context = conversationContext(80);
+    let context = conversationContext(80);
     let topics = topicsAsText();
     if (topics) topics = await ensurePortuguese(topics);
+    if (context && (isTraducao || !topics)) context = await ensurePortuguese(context);
     setOrbState('yellow', 'Preparando resumo final…');
     const prompt = isTraducao
       ? `Você é Ponte, tradutora simultânea de Melina. A sessão de tradução terminou. Com base no histórico abaixo, escreva um resumo bem estruturado em português dos principais pontos e aprendizados do que foi traduzido — não é uma ata de reunião de negócios, é um resumo de conteúdo (aula, palestra, sermão, etc.).\n\n${context || '(sem conteúdo registrado)'}${notesContext()}`
